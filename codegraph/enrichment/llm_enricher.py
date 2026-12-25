@@ -5,6 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import shutil
+import subprocess
+import tempfile
 from typing import TYPE_CHECKING
 
 import orjson
@@ -23,8 +27,8 @@ _SYSTEM_PROMPT = (
     '"1": "Validates an email address format."}'
 )
 
-_HAIKU_MODEL = "claude-haiku-4-5-20251001"
-_MAX_RESPONSE_TOKENS = 1024
+_MODEL = "claude-sonnet-5-6"
+_TIMEOUT_S = 180
 
 
 # ---------------------------------------------------------------------------
@@ -70,16 +74,53 @@ def _parse_json_response(text: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# Claude Code CLI
+# ---------------------------------------------------------------------------
+
+
+def _run_claude(cli: str, system: str, prompt: str) -> str:
+    """One answer from the local ``claude`` command on its subscription login."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+    # Signatures and docstrings come from any repository. Without this the CLI
+    # replaces "@/path" in the prompt with that file's contents, even with no tools.
+    env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] = "1"
+    args = [
+        cli, "-p",
+        "--model", _MODEL,
+        "--effort", "low",
+        "--output-format", "json",
+        "--system-prompt", system,
+        "--tools", "",
+        "--strict-mcp-config",
+        "--setting-sources", "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ]
+    with tempfile.TemporaryDirectory() as cwd:  # no project CLAUDE.md in the context
+        done = subprocess.run(
+            args, input=prompt, capture_output=True, text=True, env=env, cwd=cwd, timeout=_TIMEOUT_S
+        )
+    try:
+        reply = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        reply = {}
+    if done.returncode or reply.get("is_error") or "result" not in reply:
+        detail = reply.get("result") or done.stderr.strip() or done.stdout.strip()
+        raise RuntimeError(f"claude exited with {done.returncode}: {detail[:200]}")
+    return reply["result"]
+
+
+# ---------------------------------------------------------------------------
 # LLMEnricher
 # ---------------------------------------------------------------------------
 
 
 class LLMEnricher:
-    """Batch-enriches undocumented graph nodes using the Anthropic API.
+    """Batch-enriches undocumented graph nodes using the Claude Code CLI.
 
     Results are cached in .codegraph/llm_cache/ keyed on a hash of
-    node_id + signature + existing docstring, so re-runs only call the
-    API for symbols that changed or were never enriched.
+    node_id + signature + existing docstring, so re-runs only call
+    Claude for symbols that changed or were never enriched.
     """
 
     def __init__(self, store: "GraphStore", settings: "Settings") -> None:
@@ -100,16 +141,11 @@ class LLMEnricher:
             self._cache = diskcache.Cache(str(cache_dir))
         return self._cache
 
-    def _make_client(self):
-        import anthropic
-
-        api_key = self._settings.anthropic_api_key
-        if not api_key:
-            raise RuntimeError(
-                "ANTHROPIC_API_KEY not configured. "
-                "Set CODEGRAPH_ANTHROPIC_API_KEY env var or anthropic_api_key in codegraph.toml."
-            )
-        return anthropic.Anthropic(api_key=api_key)
+    def _find_cli(self) -> str:
+        cli = shutil.which("claude")
+        if not cli:
+            raise RuntimeError("The claude command is not installed: https://code.claude.com")
+        return cli
 
     def _fetch_candidates(self, skip_documented: bool, kinds: tuple[str, ...]) -> list[dict]:
         candidates = []
@@ -121,15 +157,9 @@ class LLMEnricher:
             candidates.append(node)
         return candidates
 
-    def _call_api(self, client, batch: list[dict]) -> dict[str, str]:
+    def _call_claude(self, cli: str, batch: list[dict]) -> dict[str, str]:
         entries = "\n\n".join(f"{i}. {_build_entry(node)}" for i, node in enumerate(batch))
-        message = client.messages.create(
-            model=_HAIKU_MODEL,
-            max_tokens=_MAX_RESPONSE_TOKENS,
-            system=_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": entries}],
-        )
-        return _parse_json_response(message.content[0].text)
+        return _parse_json_response(_run_claude(cli, _SYSTEM_PROMPT, entries))
 
     def _patch_node(self, node_id: str, summary: str) -> None:
         data = self._store.get_node_data(node_id)
@@ -157,7 +187,7 @@ class LLMEnricher:
             return stats
 
         try:
-            client = self._make_client()
+            cli = self._find_cli()
         except RuntimeError as exc:
             log.error("%s", exc)
             stats["errors"] += 1
@@ -189,7 +219,7 @@ class LLMEnricher:
 
             if to_call:
                 try:
-                    results = self._call_api(client, to_call)
+                    results = self._call_claude(cli, to_call)
                     for idx_str, summary in results.items():
                         try:
                             idx = int(idx_str)
@@ -203,7 +233,7 @@ class LLMEnricher:
                         cache[key] = summary
                         self._patch_node(node["node_id"], summary)
                         stats["enriched"] += 1
-                    # Count nodes the API didn't return results for
+                    # Count nodes Claude didn't return results for
                     missing = len(to_call) - len(results)
                     if missing > 0:
                         stats["skipped"] += missing

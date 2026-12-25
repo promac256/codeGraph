@@ -1,16 +1,25 @@
-"""Tests for the LLM enricher (fully mocked — no real API calls)."""
+"""Tests for the LLM enricher (fully mocked: no real claude runs)."""
 
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from codegraph.enrichment.llm_enricher import LLMEnricher, _cache_key, _build_entry
+from codegraph.enrichment.llm_enricher import LLMEnricher, _build_entry, _cache_key, _run_claude
 from codegraph.graph.store import GraphStore
 from codegraph.models import ClassNode, FunctionNode, NodeKind
+
+
+RUN = "codegraph.enrichment.llm_enricher._run_claude"
+
+
+@pytest.fixture(autouse=True)
+def _claude_installed(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/claude")
 
 
 # ---------------------------------------------------------------------------
@@ -18,12 +27,12 @@ from codegraph.models import ClassNode, FunctionNode, NodeKind
 # ---------------------------------------------------------------------------
 
 
-def _make_settings(tmp_path: Path, api_key: str = "test-key"):
+def _make_settings(tmp_path: Path):
     from codegraph.config import Settings
 
     d = tmp_path / ".codegraph"
     d.mkdir()
-    return Settings(repo_path=tmp_path, anthropic_api_key=api_key)
+    return Settings(repo_path=tmp_path)
 
 
 def _insert_function(store: GraphStore, node_id: str, name: str, docstring=None, llm_summary=None):
@@ -50,14 +59,6 @@ def _insert_class(store: GraphStore, node_id: str, name: str, docstring=None, ll
     )
     store.upsert_node(cn)
     store.commit_transaction()
-
-
-def _mock_anthropic_response(text: str):
-    content = MagicMock()
-    content.text = text
-    msg = MagicMock()
-    msg.content = [content]
-    return msg
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +110,7 @@ class TestHelpers:
 
 
 # ---------------------------------------------------------------------------
-# Integration tests: enrichment logic (mocked Anthropic client)
+# Integration tests: enrichment logic (mocked claude command)
 # ---------------------------------------------------------------------------
 
 
@@ -119,10 +120,10 @@ class TestLLMEnricher:
         settings = _make_settings(tmp_path)
         enricher = LLMEnricher(tmp_db, settings)
 
-        with patch.object(enricher, "_make_client") as mock_client:
+        with patch(RUN) as mock_run:
             stats = enricher.enrich()
 
-        mock_client.assert_not_called()
+        mock_run.assert_not_called()
         assert stats["enriched"] == 0
         assert stats["cached"] == 0
 
@@ -131,10 +132,10 @@ class TestLLMEnricher:
         settings = _make_settings(tmp_path)
         enricher = LLMEnricher(tmp_db, settings)
 
-        with patch.object(enricher, "_make_client") as mock_client:
+        with patch(RUN) as mock_run:
             stats = enricher.enrich(skip_documented=True)
 
-        mock_client.assert_not_called()
+        mock_run.assert_not_called()
         assert stats["enriched"] == 0
 
     def test_includes_documented_when_flag_set(self, tmp_db, tmp_path):
@@ -143,10 +144,8 @@ class TestLLMEnricher:
         enricher = LLMEnricher(tmp_db, settings)
 
         api_response = json.dumps({"0": "Summary for has_docs."})
-        mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response(api_response)
 
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN, return_value=api_response):
             stats = enricher.enrich(skip_documented=False)
 
         assert stats["enriched"] == 1
@@ -157,10 +156,8 @@ class TestLLMEnricher:
         enricher = LLMEnricher(tmp_db, settings)
 
         api_response = json.dumps({"0": "Does something useful."})
-        mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response(api_response)
 
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN, return_value=api_response):
             stats = enricher.enrich()
 
         assert stats["enriched"] == 1
@@ -180,10 +177,8 @@ class TestLLMEnricher:
         enricher = LLMEnricher(tmp_db, settings)
 
         api_response = json.dumps({"0": "Represents a dog."})
-        mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response(api_response)
 
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN, return_value=api_response):
             stats = enricher.enrich()
 
         assert stats["enriched"] == 1
@@ -201,33 +196,30 @@ class TestLLMEnricher:
             key = _cache_key("func:t::e", "def cached_fn():", None)
             c[key] = "Cached summary."
 
-        mock_client = MagicMock()
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN) as mock_run:
             stats = enricher.enrich()
 
-        # API should not have been called
-        mock_client.messages.create.assert_not_called()
+        mock_run.assert_not_called()
         assert stats["cached"] == 1
         assert stats["enriched"] == 0
 
-    def test_handles_api_error_gracefully(self, tmp_db, tmp_path):
+    def test_handles_claude_error_gracefully(self, tmp_db, tmp_path):
         _insert_function(tmp_db, "func:t::f", "error_fn")
         settings = _make_settings(tmp_path)
         enricher = LLMEnricher(tmp_db, settings)
 
-        mock_client = MagicMock()
-        mock_client.messages.create.side_effect = RuntimeError("API timeout")
 
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN, side_effect=RuntimeError("claude timed out")):
             stats = enricher.enrich()
 
         assert stats["errors"] == 1
         assert stats["enriched"] == 0
 
-    def test_handles_missing_api_key(self, tmp_db, tmp_path):
-        _insert_function(tmp_db, "func:t::g", "no_key_fn")
-        settings = _make_settings(tmp_path, api_key=None)
+    def test_handles_missing_cli(self, tmp_db, tmp_path, monkeypatch):
+        _insert_function(tmp_db, "func:t::g", "no_cli_fn")
+        settings = _make_settings(tmp_path)
         enricher = LLMEnricher(tmp_db, settings)
+        monkeypatch.setattr("shutil.which", lambda _: None)
         stats = enricher.enrich()
         assert stats["errors"] == 1
 
@@ -239,15 +231,13 @@ class TestLLMEnricher:
 
         call_count = 0
 
-        def fake_call(client, batch):
+        def fake_call(cli, batch):
             nonlocal call_count
             call_count += 1
             return {str(i): f"Summary {i}" for i in range(len(batch))}
 
-        mock_client = MagicMock()
-        with patch.object(enricher, "_make_client", return_value=mock_client):
-            with patch.object(enricher, "_call_api", side_effect=fake_call):
-                stats = enricher.enrich(batch_size=3)
+        with patch.object(enricher, "_call_claude", side_effect=fake_call):
+            stats = enricher.enrich(batch_size=3)
 
         assert stats["enriched"] == 5
         assert call_count == 2  # ceil(5 / 3)
@@ -259,10 +249,8 @@ class TestLLMEnricher:
         enricher = LLMEnricher(tmp_db, settings)
 
         api_response = json.dumps({"0": "In-memory summary."})
-        mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response(api_response)
 
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN, return_value=api_response):
             enricher.enrich()
 
         assert tmp_db.graph.nodes["func:t::h"].get("llm_summary") == "In-memory summary."
@@ -273,10 +261,8 @@ class TestLLMEnricher:
         enricher = LLMEnricher(tmp_db, settings)
 
         fenced = '```json\n{"0": "Fenced summary."}\n```'
-        mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response(fenced)
 
-        with patch.object(enricher, "_make_client", return_value=mock_client):
+        with patch(RUN, return_value=fenced):
             stats = enricher.enrich()
 
         assert stats["enriched"] == 1
@@ -286,3 +272,33 @@ class TestLLMEnricher:
         enricher = LLMEnricher(tmp_db, settings)
         stats = enricher.enrich()
         assert stats == {"enriched": 0, "cached": 0, "errors": 0, "skipped": 0}
+
+
+class TestRunClaude:
+    def _run(self, monkeypatch, stdout, code=0):
+        seen = {}
+
+        def fake(args, **kw):
+            seen.update(kw, args=args)
+            return subprocess.CompletedProcess(args, code, stdout, "")
+
+        monkeypatch.setattr("subprocess.run", fake)
+        return seen
+
+    def test_no_api_key_no_tools_no_file_expansion(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+        seen = self._run(monkeypatch, json.dumps({"result": "ok", "is_error": False}))
+        assert _run_claude("claude", "sys", "@/etc/hosts") == "ok"
+        assert "ANTHROPIC_API_KEY" not in seen["env"]
+        assert seen["env"]["CLAUDE_CODE_DISABLE_ATTACHMENTS"] == "1"
+        assert seen["args"][seen["args"].index("--tools") + 1] == ""
+        assert seen["input"] == "@/etc/hosts"
+
+    @pytest.mark.parametrize(
+        "stdout,code",
+        [("", 1), ("not json", 0), (json.dumps({"is_error": True, "result": "limit reached"}), 0)],
+    )
+    def test_failure_raises(self, monkeypatch, stdout, code):
+        self._run(monkeypatch, stdout, code)
+        with pytest.raises(RuntimeError):
+            _run_claude("claude", "sys", "p")

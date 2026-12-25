@@ -38,7 +38,7 @@ def init(
     repo: Path = typer.Argument(default=Path("."), help="Path to git repo"),
     workers: int = typer.Option(8, "--workers", "-w", help="Parallel parser workers"),
     llm_enrich: bool = typer.Option(
-        False, "--llm-enrich/--no-llm-enrich", help="Use Anthropic API for docstring summaries"
+        False, "--llm-enrich/--no-llm-enrich", help="Use the claude command for docstring summaries"
     ),
     token_budget: int = typer.Option(8000, "--token-budget", help="Context pack token budget"),
     no_claude_md: bool = typer.Option(
@@ -409,7 +409,7 @@ def enrich(
     )
 
     enricher = LLMEnricher(store, settings)
-    console.print("[bold cyan]LLM enrichment[/bold cyan] — using Anthropic Haiku...")
+    console.print("[bold cyan]LLM enrichment[/bold cyan] — using the Claude Code CLI...")
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -426,14 +426,14 @@ def enrich(
 
     console.print(
         f"\n[green]Enrichment complete:[/green]\n"
-        f"  Generated (API): {stats['enriched']}\n"
+        f"  Generated:       {stats['enriched']}\n"
         f"  From cache:      {stats['cached']}\n"
         f"  Skipped:         {stats['skipped']}\n"
         f"  Errors:          {stats['errors']}"
     )
-    if stats["errors"] and not settings.anthropic_api_key:
+    if stats["errors"]:
         console.print(
-            "[yellow]Tip:[/yellow] Set CODEGRAPH_ANTHROPIC_API_KEY to enable API calls."
+            "[yellow]Tip:[/yellow] enrichment needs the claude command, logged in (claude auth login)."
         )
 
     store.close()

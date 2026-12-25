@@ -71,7 +71,7 @@ or `--no-claude-md` to always use the fallback location.
 | `doctor` | Graph health check (`--fix` repairs orphan edges + FTS index) |
 | `watch` | Auto-update on git changes |
 | `notes` | Session notes (`--add`, `--category`, `--clear`) |
-| `enrich` | Anthropic API docstring summaries |
+| `enrich` | Docstring summaries through the local `claude` command (subscription login) |
 | `pr-patterns` | Mine GitHub PR review themes |
 
 ## MCP integration
@@ -122,7 +122,7 @@ code --install-extension codegraph-0.1.0.vsix
 ## Configuration
 
 `Settings` (Pydantic) reads from the environment or an optional `codegraph.toml`.
-Key vars: `CODEGRAPH_ANTHROPIC_API_KEY` (LLM enrichment),
+`enrich` needs the `claude` command, logged in. Key vars:
 `CODEGRAPH_GITHUB_TOKEN` (PR mining), `CODEGRAPH_REPO_PATH` (server target).
 All artifacts live under `.codegraph/` in the repo root.
 
