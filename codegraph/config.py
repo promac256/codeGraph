@@ -12,10 +12,9 @@ CODEGRAPH_DIR = ".codegraph"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="CODEGRAPH_", env_file=".env")
+    model_config = SettingsConfigDict(env_prefix="CODEGRAPH_", env_file=".env", extra="ignore")
 
     repo_path: Path = Field(default=Path("."))
-    anthropic_api_key: str | None = Field(default=None)
     github_token: str | None = Field(default=None)
     max_workers: int = Field(default=8)
     token_budget: int = Field(default=8000)

@@ -43,7 +43,7 @@ pytest --cov=codegraph               # with coverage
 | `init` | Full build from scratch (`--llm-enrich`, `--workers 8`, `--token-budget 8000`) |
 | `update` | Incremental from commits (`--since SHA`) |
 | `diff <sha1> [sha2]` | Symbol-level change analysis + blast radius |
-| `enrich` | Anthropic API docstring summaries for undocumented symbols |
+| `enrich` | Claude Code CLI docstring summaries for undocumented symbols |
 | `query <name>` | Look up symbol (`--kind`, `--callers`) |
 | `pack` | Generate context pack (`--focus FILE`, `--role debug\|review\|feature`) |
 | `report` | Interactive HTML report (`--open`) |
@@ -89,7 +89,7 @@ Qualified names for methods follow `ClassName.method_name` convention — this i
 
 ### Configuration (`codegraph/config.py`)
 
-`Settings` (Pydantic BaseSettings) reads from environment or optional `codegraph.toml`. Key env vars: `CODEGRAPH_ANTHROPIC_API_KEY` (LLM enrichment), `CODEGRAPH_GITHUB_TOKEN` (PR mining). All graph artifacts live under `.codegraph/` in the repo root.
+`Settings` (Pydantic BaseSettings) reads from environment or optional `codegraph.toml`. `enrich` needs the `claude` command, logged in. Key env vars: `CODEGRAPH_GITHUB_TOKEN` (PR mining). All graph artifacts live under `.codegraph/` in the repo root.
 
 ## VS Code Extension
 
